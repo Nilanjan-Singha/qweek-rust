@@ -125,10 +125,29 @@ async fn qweek_import_file(
     Ok(Some(contents))
 }
 
+#[tauri::command]
+fn qweek_show_window(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // Safety fallback: ensure window shows even if JS fails to signal readiness
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                if let Some(win) = handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             qweek_load_data,
             qweek_save_data,
@@ -136,6 +155,7 @@ pub fn run() {
             qweek_reveal_data_folder,
             qweek_export_file,
             qweek_import_file,
+            qweek_show_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Qweek");
