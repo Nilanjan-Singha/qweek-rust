@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
+mod google;
+
 fn data_dir(app: &AppHandle) -> PathBuf {
     app.path()
         .app_data_dir()
@@ -131,6 +133,44 @@ fn qweek_show_window(window: tauri::WebviewWindow) {
     let _ = window.set_focus();
 }
 
+#[tauri::command]
+fn qweek_google_get_status(app: AppHandle) -> Value {
+    google::get_status(&app)
+}
+
+#[tauri::command]
+fn qweek_google_save_credentials(
+    app: AppHandle,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<Value, String> {
+    google::save_credentials(&app, client_id, client_secret.unwrap_or_default())
+}
+
+#[tauri::command]
+async fn qweek_google_connect(
+    app: AppHandle,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<Value, String> {
+    google::connect_oauth(app, client_id, client_secret).await
+}
+
+#[tauri::command]
+fn qweek_google_disconnect(app: AppHandle) -> Result<Value, String> {
+    google::disconnect(&app)
+}
+
+#[tauri::command]
+async fn qweek_google_sync(app: AppHandle) -> Result<Value, String> {
+    google::sync_events(&app).await
+}
+
+#[tauri::command]
+async fn qweek_google_push(app: AppHandle, payload: Value) -> Result<Value, String> {
+    google::push_event(&app, payload).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -156,6 +196,12 @@ pub fn run() {
             qweek_export_file,
             qweek_import_file,
             qweek_show_window,
+            qweek_google_get_status,
+            qweek_google_save_credentials,
+            qweek_google_connect,
+            qweek_google_disconnect,
+            qweek_google_sync,
+            qweek_google_push,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Qweek");

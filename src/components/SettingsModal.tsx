@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   X,
   User,
@@ -22,6 +22,7 @@ import {
 import { AppSettings, Task, UserProfile } from "@/lib/types";
 import { THEME_OPTIONS } from "@/lib/defaults";
 import { SHORTCUT_SECTIONS } from "./ShortcutsModal";
+import { getGoogleStatus } from "@/lib/sync";
 
 interface SettingsModalProps {
   open: boolean;
@@ -37,6 +38,8 @@ interface SettingsModalProps {
   onImportIcs: (file: File) => void;
   onOpenPrint: () => void;
   onSyncGoogle: () => Promise<void>;
+  onConnectGoogle: (clientId?: string, clientSecret?: string) => Promise<void>;
+  onDisconnectGoogle: () => Promise<void>;
   onSignOut: () => void;
   onResetData: () => void;
 }
@@ -74,14 +77,32 @@ export function SettingsModal({
   onImportIcs,
   onOpenPrint,
   onSyncGoogle,
+  onConnectGoogle,
+  onDisconnectGoogle,
   onSignOut,
   onResetData,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("profile");
   const [editingProfile, setEditingProfile] = useState(false);
   const [syncingGoogle, setSyncingGoogle] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [googleSetupOpen, setGoogleSetupOpen] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
+  const [googleError, setGoogleError] = useState("");
+  const [googleConfigured, setGoogleConfigured] = useState(false);
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const icsInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    getGoogleStatus().then((st) => {
+      if (st) {
+        setGoogleConfigured(st.configured);
+        if (st.clientId) setGoogleClientId(st.clientId);
+      }
+    });
+  }, [open]);
 
   if (!open) return null;
 
@@ -193,12 +214,13 @@ export function SettingsModal({
           </nav>
 
           <div className="mt-auto hidden sm:block pt-4 px-2 space-y-2">
-            <a
-              href="/login"
-              className="flex w-full items-center justify-center rounded-xl border border-border-subtle bg-surface-elevated px-3 py-2 text-xs font-semibold text-ink hover:border-border-strong transition-colors"
+            <button
+              type="button"
+              onClick={() => setActiveTab("integrations")}
+              className="flex w-full items-center justify-center rounded-xl border border-border-subtle bg-surface-elevated px-3 py-2 text-xs font-semibold text-ink hover:border-border-strong cursor-pointer transition-colors"
             >
-              {profile.isSignedIn ? "Switch account" : "Sign in"}
-            </a>
+              {profile.isSignedIn ? "Google connected" : "Sign in with Google"}
+            </button>
             {profile.isSignedIn && (
               <button
                 type="button"
@@ -644,23 +666,117 @@ export function SettingsModal({
                     )}
                     <button
                       type="button"
-                      onClick={() => {
+                      disabled={connectingGoogle}
+                      onClick={async () => {
+                        setGoogleError("");
                         if (integrations.googleCalendar) {
-                          toggleIntegration("googleCalendar");
-                        } else {
-                          window.location.href = "/api/integrations/google/start";
+                          await onDisconnectGoogle();
+                          return;
+                        }
+                        if (!googleConfigured && !googleClientId.trim()) {
+                          setGoogleSetupOpen((v) => !v);
+                          return;
+                        }
+                        setConnectingGoogle(true);
+                        try {
+                          await onConnectGoogle(
+                            googleClientId.trim() || undefined,
+                            googleClientSecret.trim() || undefined
+                          );
+                          setGoogleConfigured(true);
+                          setGoogleSetupOpen(false);
+                        } catch (err) {
+                          setGoogleError(
+                            err instanceof Error
+                              ? err.message
+                              : "Could not connect Google account"
+                          );
+                          setGoogleSetupOpen(true);
+                        } finally {
+                          setConnectingGoogle(false);
                         }
                       }}
-                      className={`rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+                      className={`rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors disabled:opacity-60 ${
                         integrations.googleCalendar
                           ? "border border-border-strong bg-surface-elevated text-ink-secondary hover:text-ink"
                           : "bg-ink text-canvas hover:opacity-90"
                       }`}
                     >
-                      {integrations.googleCalendar ? "Disconnect" : "Connect"}
+                      {connectingGoogle
+                        ? "Waiting for browser…"
+                        : integrations.googleCalendar
+                          ? "Disconnect"
+                          : "Connect"}
                     </button>
                   </div>
                 </div>
+
+                {googleSetupOpen && !integrations.googleCalendar && (
+                  <div className="space-y-3 rounded-2xl border border-border-subtle bg-surface p-4">
+                    <div>
+                      <p className="text-xs font-semibold text-ink">
+                        Google OAuth Desktop Credentials
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-ink-muted">
+                        Create a free <strong>Desktop app</strong> OAuth Client ID in Google Cloud Console (enable Google Calendar API) and paste it below. Qweek opens your browser and connects directly via localhost.
+                      </p>
+                    </div>
+                    <div className="space-y-2.5">
+                      <input
+                        value={googleClientId}
+                        onChange={(e) => setGoogleClientId(e.target.value)}
+                        placeholder="Google OAuth Client ID (e.g. 12345.apps.googleusercontent.com)"
+                        className="w-full rounded-xl border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink focus:border-today focus:outline-none"
+                      />
+                      <input
+                        type="password"
+                        value={googleClientSecret}
+                        onChange={(e) => setGoogleClientSecret(e.target.value)}
+                        placeholder="Client Secret (optional for Desktop clients)"
+                        className="w-full rounded-xl border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink focus:border-today focus:outline-none"
+                      />
+                    </div>
+                    {googleError && (
+                      <p className="text-[11.5px] text-red-400">{googleError}</p>
+                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setGoogleSetupOpen(false)}
+                        className="rounded-xl px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={connectingGoogle || !googleClientId.trim()}
+                        onClick={async () => {
+                          setGoogleError("");
+                          setConnectingGoogle(true);
+                          try {
+                            await onConnectGoogle(
+                              googleClientId.trim(),
+                              googleClientSecret.trim() || undefined
+                            );
+                            setGoogleConfigured(true);
+                            setGoogleSetupOpen(false);
+                          } catch (err) {
+                            setGoogleError(
+                              err instanceof Error
+                                ? err.message
+                                : "Google sign-in failed"
+                            );
+                          } finally {
+                            setConnectingGoogle(false);
+                          }
+                        }}
+                        className="rounded-xl bg-ink px-3.5 py-1.5 text-xs font-semibold text-canvas hover:opacity-90 cursor-pointer disabled:opacity-50"
+                      >
+                        {connectingGoogle ? "Opening browser…" : "Save & Sign in with Google"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Apple Calendar (.ics) */}
                 <div className="flex items-center justify-between gap-4 rounded-2xl border border-border-subtle bg-surface p-4">

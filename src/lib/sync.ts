@@ -5,6 +5,29 @@ function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export interface GoogleStatus {
+  configured: boolean;
+  connected: boolean;
+  clientId: string;
+  hasSecret: boolean;
+  email: string;
+  name: string;
+  avatarUrl: string;
+}
+
+export interface GoogleSyncResponse {
+  configured: boolean;
+  eventsCount: number;
+  events: Array<{
+    id?: string;
+    summary?: string;
+    description?: string;
+    status?: string;
+    start?: { date?: string; dateTime?: string };
+    end?: { date?: string; dateTime?: string };
+  }>;
+}
+
 /**
  * Loads Qweek data from native Rust disk storage (%APPDATA%\Qweek\qweek-data.json).
  */
@@ -34,6 +57,56 @@ export async function pushWorkspaceToCloud(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export async function getGoogleStatus(): Promise<GoogleStatus | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<GoogleStatus>("qweek_google_get_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function saveGoogleCredentials(
+  clientId: string,
+  clientSecret?: string
+): Promise<GoogleStatus> {
+  return invoke<GoogleStatus>("qweek_google_save_credentials", {
+    clientId,
+    clientSecret: clientSecret ?? "",
+  });
+}
+
+export async function connectGoogleOAuth(
+  clientId?: string,
+  clientSecret?: string
+): Promise<GoogleStatus> {
+  return invoke<GoogleStatus>("qweek_google_connect", {
+    clientId: clientId ?? null,
+    clientSecret: clientSecret ?? null,
+  });
+}
+
+export async function disconnectGoogleOAuth(): Promise<GoogleStatus> {
+  return invoke<GoogleStatus>("qweek_google_disconnect");
+}
+
+export async function syncGoogleCalendarNative(): Promise<GoogleSyncResponse> {
+  return invoke<GoogleSyncResponse>("qweek_google_sync");
+}
+
+export async function pushGoogleCalendarNative(payload: {
+  action: "upsert" | "delete";
+  taskId: string;
+  title?: string;
+  notes?: string;
+  date?: string | null;
+  startTime?: string;
+  durationMinutes?: number;
+  timeZone?: string;
+}): Promise<{ ok: boolean; googleEventId?: string; skipped?: boolean; deleted?: boolean }> {
+  return invoke("qweek_google_push", { payload });
 }
 
 export async function exportFileNative(

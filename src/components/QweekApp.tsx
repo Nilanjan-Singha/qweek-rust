@@ -43,7 +43,15 @@ import {
   THEME_OPTIONS,
 } from "@/lib/defaults";
 import { exportTasksToIcs, parseIcsToTasks } from "@/lib/ics";
-import { pullWorkspaceFromCloud, pushWorkspaceToCloud } from "@/lib/sync";
+import {
+  connectGoogleOAuth,
+  disconnectGoogleOAuth,
+  getGoogleStatus,
+  pullWorkspaceFromCloud,
+  pushGoogleCalendarNative,
+  pushWorkspaceToCloud,
+  syncGoogleCalendarNative,
+} from "@/lib/sync";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { TasksWeekView } from "./TasksWeekView";
 import { CalendarDayView } from "./CalendarDayView";
@@ -73,11 +81,32 @@ interface Toast {
   message: string;
 }
 
+function loadInitialQweekState(): QweekData {
+  let loaded: QweekData;
+  try {
+    const raw = typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+    loaded = raw ? (JSON.parse(raw) as QweekData) : createSeedData();
+    if (!loaded.tasks || !loaded.lists || !loaded.settings) {
+      loaded = createSeedData();
+    }
+  } catch {
+    loaded = createSeedData();
+  }
+
+  if (!THEME_OPTIONS.some((t) => t.id === loaded.settings.theme)) {
+    loaded = {
+      ...loaded,
+      settings: { ...loaded.settings, theme: "dark" },
+    };
+  }
+  return loaded;
+}
+
 export function QweekApp() {
-  const [data, setData] = useState<QweekData | null>(null);
+  const [data, setData] = useState<QweekData>(() => loadInitialQweekState());
   const [mode, setMode] = useState<AppMode>("tasks");
   const [calendarSubView, setCalendarSubView] = useState<CalendarSubView>("week");
-  const [anchorDate, setAnchorDate] = useState<Date | null>(null);
+  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [focusDateKey, setFocusDateKey] = useState<string | null>(null);
@@ -312,19 +341,41 @@ export function QweekApp() {
         hasHydratedRef.current = true;
       });
     } else {
-      pullWorkspaceFromCloud().then((diskData) => {
-        if (diskData) {
-          setData((prev) => ({
-            ...diskData,
-            workspaces:
-              diskData.workspaces && diskData.workspaces.length > 0
-                ? diskData.workspaces
-                : prev?.workspaces || DEFAULT_WORKSPACES,
-            activeWorkspaceId: diskData.activeWorkspaceId || "personal",
-          }));
+      Promise.all([pullWorkspaceFromCloud(), getGoogleStatus()]).then(
+        ([diskData, gStatus]) => {
+          setData((prev) => {
+            const base = diskData || prev || loaded;
+            const googleConnected = Boolean(gStatus?.connected);
+            return {
+              ...base,
+              workspaces:
+                base.workspaces && base.workspaces.length > 0
+                  ? base.workspaces
+                  : DEFAULT_WORKSPACES,
+              activeWorkspaceId: base.activeWorkspaceId || "personal",
+              settings: {
+                ...base.settings,
+                integrations: {
+                  appleCalendar: Boolean(base.settings.integrations?.appleCalendar),
+                  googleCalendar:
+                    googleConnected ||
+                    Boolean(base.settings.integrations?.googleCalendar),
+                },
+              },
+              profile: googleConnected
+                ? {
+                    ...(base.profile || DEFAULT_PROFILE),
+                    name: gStatus?.name || base.profile?.name || "Qweek User",
+                    role: gStatus?.email || base.profile?.role || "Google Account",
+                    avatarUrl: gStatus?.avatarUrl || base.profile?.avatarUrl,
+                    isSignedIn: true,
+                  }
+                : base.profile,
+            };
+          });
+          hasHydratedRef.current = true;
         }
-        hasHydratedRef.current = true;
-      });
+      );
     }
 
     if (rolledCount > 0) {
@@ -741,22 +792,16 @@ export function QweekApp() {
     if (task.kind !== "event" && !task.id.startsWith("gcal-")) return;
 
     try {
-      const res = await fetch("/api/integrations/google/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "upsert",
-          taskId: task.id,
-          title: task.title,
-          notes: task.notes,
-          date: task.date,
-          startTime: task.startTime,
-          durationMinutes: task.durationMinutes,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        }),
+      const result = await pushGoogleCalendarNative({
+        action: "upsert",
+        taskId: task.id,
+        title: task.title,
+        notes: task.notes,
+        date: task.date,
+        startTime: task.startTime,
+        durationMinutes: task.durationMinutes,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      if (!res.ok) return;
-      const result = (await res.json()) as { googleEventId?: string };
       if (result.googleEventId && !task.id.startsWith("gcal-")) {
         const nextId = `gcal-${result.googleEventId}`;
         setData((prev) =>
@@ -785,11 +830,7 @@ export function QweekApp() {
       return;
     }
     try {
-      await fetch("/api/integrations/google/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", taskId }),
-      });
+      await pushGoogleCalendarNative({ action: "delete", taskId });
     } catch {
       // Ignore transient network errors
     }
@@ -1376,25 +1417,8 @@ export function QweekApp() {
   const handleSyncGoogle = useCallback(
     async (silent = false) => {
       try {
-        const res = await fetch("/api/integrations/google/sync", {
-          method: "POST",
-        });
-        const payload = await res.json();
-        if (!res.ok) {
-          if (!silent) {
-            showToast(payload.error || payload.message || "Google sync failed");
-          }
-          return;
-        }
-
-        const rawEvents: Array<{
-          id?: string;
-          summary?: string;
-          description?: string;
-          status?: string;
-          start?: { date?: string; dateTime?: string };
-          end?: { date?: string; dateTime?: string };
-        }> = Array.isArray(payload.events) ? payload.events : [];
+        const payload = await syncGoogleCalendarNative();
+        const rawEvents = Array.isArray(payload.events) ? payload.events : [];
 
         const mapped: Task[] = rawEvents
           .filter((ev) => ev.id && ev.status !== "cancelled" && (ev.start?.date || ev.start?.dateTime))
@@ -1454,14 +1478,63 @@ export function QweekApp() {
               : `Synced ${mapped.length} Google Calendar ${mapped.length === 1 ? "event" : "events"}`
           );
         }
-      } catch {
+      } catch (err) {
         if (!silent) {
-          showToast("Could not reach Google sync endpoint");
+          showToast(err instanceof Error ? err.message : "Could not sync Google Calendar");
         }
       }
     },
     [showToast]
   );
+
+  const handleConnectGoogle = useCallback(
+    async (clientId?: string, clientSecret?: string) => {
+      const status = await connectGoogleOAuth(clientId, clientSecret);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                integrations: {
+                  appleCalendar: Boolean(prev.settings.integrations?.appleCalendar),
+                  googleCalendar: true,
+                },
+              },
+              profile: {
+                ...(prev.profile || DEFAULT_PROFILE),
+                name: status.name || prev.profile?.name || "Qweek User",
+                role: status.email || "Google Account",
+                avatarUrl: status.avatarUrl || prev.profile?.avatarUrl,
+                isSignedIn: true,
+              },
+            }
+          : prev
+      );
+      showToast("Google Calendar & Account connected!");
+      await handleSyncGoogle(true);
+    },
+    [handleSyncGoogle, showToast]
+  );
+
+  const handleDisconnectGoogle = useCallback(async () => {
+    await disconnectGoogleOAuth().catch(() => {});
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              integrations: {
+                appleCalendar: Boolean(prev.settings.integrations?.appleCalendar),
+                googleCalendar: false,
+              },
+            },
+          }
+        : prev
+    );
+    showToast("Google Calendar disconnected");
+  }, [showToast]);
 
   // Auto-pull Google Calendar events in background once when connected
   useEffect(() => {
@@ -1470,16 +1543,6 @@ export function QweekApp() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.settings.integrations?.googleCalendar, data?.profile?.isSignedIn]);
-
-  if (!data || !anchorDate) {
-  return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas">
-        <span className="font-mono text-xs uppercase tracking-widest text-ink-muted">
-          Loading…
-        </span>
-      </div>
-    );
-  }
 
   const weekNum = getISOWeekNumber(weekDates[0] || anchorDate);
   const headerMonthLabel = formatMonthYear(
@@ -1492,14 +1555,18 @@ export function QweekApp() {
   const isDecemberHeader = headerMonthLabel.startsWith("December");
 
   const handleSignOut = async () => {
-    const supabase = getSupabaseBrowserClient();
-    if (supabase) {
-      await supabase.auth.signOut().catch(() => {});
-    }
+    await disconnectGoogleOAuth().catch(() => {});
     setData((prev) =>
       prev
         ? {
             ...prev,
+            settings: {
+              ...prev.settings,
+              integrations: {
+                appleCalendar: Boolean(prev.settings.integrations?.appleCalendar),
+                googleCalendar: false,
+              },
+            },
             profile: {
               ...(prev.profile || DEFAULT_PROFILE),
               name: "Qweek User",
@@ -2112,6 +2179,8 @@ export function QweekApp() {
         onImportIcs={handleImportIcs}
         onOpenPrint={() => setPrintOpen(true)}
         onSyncGoogle={() => handleSyncGoogle(false)}
+        onConnectGoogle={handleConnectGoogle}
+        onDisconnectGoogle={handleDisconnectGoogle}
         onSignOut={handleSignOut}
         onResetData={handleResetData}
       />
