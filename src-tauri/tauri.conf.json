@@ -21,8 +21,7 @@
         "center": true,
         "resizable": true,
         "visible": false,
-        "backgroundColor": "#000000",
-        "additionalBrowserArguments": "--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,HardwareMediaKeyHandling"
+        "backgroundColor": "#000000"
       }
     ],
     "security": {
