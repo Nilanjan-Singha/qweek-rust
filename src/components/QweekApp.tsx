@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -54,22 +54,23 @@ import {
 } from "@/lib/sync";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { TasksWeekView } from "./TasksWeekView";
-import { CalendarDayView } from "./CalendarDayView";
-import { CalendarWeekView } from "./CalendarWeekView";
-import { MonthView } from "./MonthView";
-import { DayFocusDrawer } from "./DayFocusDrawer";
-import { TaskEditorModal } from "./TaskEditorModal";
-import { SettingsModal } from "./SettingsModal";
 import { formatDuration } from "@/lib/dates";
 import { ContextMenu, ContextMenuState } from "./ContextMenu";
-import { MonthYearPickerModal } from "./MonthYearPickerModal";
-import { ShortcutsModal } from "./ShortcutsModal";
 import { SnowOverlay } from "./SnowOverlay";
-import { FocusTimerOverlay } from "./FocusTimerOverlay";
-import { PrintModal } from "./PrintModal";
-import { StickerLayer } from "./StickerLayer";
-import { StickerPicker } from "./StickerPicker";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+
+const CalendarDayView = lazy(() => import("./CalendarDayView").then((m) => ({ default: m.CalendarDayView })));
+const CalendarWeekView = lazy(() => import("./CalendarWeekView").then((m) => ({ default: m.CalendarWeekView })));
+const MonthView = lazy(() => import("./MonthView").then((m) => ({ default: m.MonthView })));
+const DayFocusDrawer = lazy(() => import("./DayFocusDrawer").then((m) => ({ default: m.DayFocusDrawer })));
+const TaskEditorModal = lazy(() => import("./TaskEditorModal").then((m) => ({ default: m.TaskEditorModal })));
+const SettingsModal = lazy(() => import("./SettingsModal").then((m) => ({ default: m.SettingsModal })));
+const MonthYearPickerModal = lazy(() => import("./MonthYearPickerModal").then((m) => ({ default: m.MonthYearPickerModal })));
+const ShortcutsModal = lazy(() => import("./ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })));
+const FocusTimerOverlay = lazy(() => import("./FocusTimerOverlay").then((m) => ({ default: m.FocusTimerOverlay })));
+const PrintModal = lazy(() => import("./PrintModal").then((m) => ({ default: m.PrintModal })));
+const StickerLayer = lazy(() => import("./StickerLayer").then((m) => ({ default: m.StickerLayer })));
+const StickerPicker = lazy(() => import("./StickerPicker").then((m) => ({ default: m.StickerPicker })));
 
 const STORAGE_KEY = "qweek-planner-v1";
 
@@ -343,36 +344,38 @@ export function QweekApp() {
     } else {
       Promise.all([pullWorkspaceFromCloud(), getGoogleStatus()]).then(
         ([diskData, gStatus]) => {
-          setData((prev) => {
-            const base = diskData || prev || loaded;
-            const googleConnected = Boolean(gStatus?.connected);
-            return {
-              ...base,
-              workspaces:
-                base.workspaces && base.workspaces.length > 0
-                  ? base.workspaces
-                  : DEFAULT_WORKSPACES,
-              activeWorkspaceId: base.activeWorkspaceId || "personal",
-              settings: {
-                ...base.settings,
-                integrations: {
-                  appleCalendar: Boolean(base.settings.integrations?.appleCalendar),
-                  googleCalendar:
-                    googleConnected ||
-                    Boolean(base.settings.integrations?.googleCalendar),
+          const googleConnected = Boolean(gStatus?.connected);
+          if (diskData || googleConnected) {
+            setData((prev) => {
+              const base = diskData || prev || loaded;
+              return {
+                ...base,
+                workspaces:
+                  base.workspaces && base.workspaces.length > 0
+                    ? base.workspaces
+                    : DEFAULT_WORKSPACES,
+                activeWorkspaceId: base.activeWorkspaceId || "personal",
+                settings: {
+                  ...base.settings,
+                  integrations: {
+                    appleCalendar: Boolean(base.settings.integrations?.appleCalendar),
+                    googleCalendar:
+                      googleConnected ||
+                      Boolean(base.settings.integrations?.googleCalendar),
+                  },
                 },
-              },
-              profile: googleConnected
-                ? {
-                    ...(base.profile || DEFAULT_PROFILE),
-                    name: gStatus?.name || base.profile?.name || "Qweek User",
-                    role: gStatus?.email || base.profile?.role || "Google Account",
-                    avatarUrl: gStatus?.avatarUrl || base.profile?.avatarUrl,
-                    isSignedIn: true,
-                  }
-                : base.profile,
-            };
-          });
+                profile: googleConnected
+                  ? {
+                      ...(base.profile || DEFAULT_PROFILE),
+                      name: gStatus?.name || base.profile?.name || "Qweek User",
+                      role: gStatus?.email || base.profile?.role || "Google Account",
+                      avatarUrl: gStatus?.avatarUrl || base.profile?.avatarUrl,
+                      isSignedIn: true,
+                    }
+                  : base.profile,
+              };
+            });
+          }
           hasHydratedRef.current = true;
         }
       );
@@ -1584,13 +1587,15 @@ export function QweekApp() {
   return (
     <div className="relative min-h-screen bg-canvas text-ink">
       <SnowOverlay enabled={snowEnabled} />
-      {mode === "tasks" && (
-        <StickerLayer
-          stickers={activeStickers}
-          pinned={Boolean(data.settings.stickersPinned)}
-          onUpdateSticker={updateSticker}
-          onDeleteSticker={deleteSticker}
-        />
+      {mode === "tasks" && activeStickers.length > 0 && (
+        <Suspense fallback={null}>
+          <StickerLayer
+            stickers={activeStickers}
+            pinned={Boolean(data.settings.stickersPinned)}
+            onUpdateSticker={updateSticker}
+            onDeleteSticker={deleteSticker}
+          />
+        </Suspense>
       )}
       <div className="w-full px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-8">
         {/* Minimal Editorial Top Header · Mobile/Tab: < [Month W##] > [Menu] · Desktop: [Month W##] [Centered Workspace] [Icons] < > */}
@@ -1835,126 +1840,156 @@ export function QweekApp() {
             onDeleteList={handleDeleteList}
           />
         ) : calendarSubView === "day" ? (
-          <CalendarDayView
-            date={anchorDate}
-            weekDates={weekDates}
-            tasks={filteredTasks}
-            showCompleted={data.settings.showCompleted}
-            isPasteMode={Boolean(clipboardTask)}
-            selectedIds={selectedIds}
-            onSelectDate={setAnchorDate}
-            onToggleSelect={toggleSelectTask}
-            onEditTask={setEditingTask}
-            onTaskContextMenu={handleTaskContextMenu}
-            onPasteToSlot={(dateKey, startTime) =>
-              pasteClipboardTask(dateKey, undefined, startTime)
-            }
-            onCreateTimedEvent={(dateKey, startTime) =>
-              openNewTaskModal(dateKey, startTime, "event")
-            }
-            onMoveTaskToSlot={moveTaskToSlot}
-            onResizeEvent={resizeEvent}
-            onDragStart={handleDragStart}
-          />
+          <Suspense fallback={null}>
+            <CalendarDayView
+              date={anchorDate}
+              weekDates={weekDates}
+              tasks={filteredTasks}
+              showCompleted={data.settings.showCompleted}
+              isPasteMode={Boolean(clipboardTask)}
+              selectedIds={selectedIds}
+              onSelectDate={setAnchorDate}
+              onToggleSelect={toggleSelectTask}
+              onEditTask={setEditingTask}
+              onTaskContextMenu={handleTaskContextMenu}
+              onPasteToSlot={(dateKey, startTime) =>
+                pasteClipboardTask(dateKey, undefined, startTime)
+              }
+              onCreateTimedEvent={(dateKey, startTime) =>
+                openNewTaskModal(dateKey, startTime, "event")
+              }
+              onMoveTaskToSlot={moveTaskToSlot}
+              onResizeEvent={resizeEvent}
+              onDragStart={handleDragStart}
+            />
+          </Suspense>
         ) : calendarSubView === "week" ? (
-          <CalendarWeekView
-            weekDates={weekDates}
-            tasks={filteredTasks}
-            showCompleted={data.settings.showCompleted}
-            isPasteMode={Boolean(clipboardTask)}
-            selectedIds={selectedIds}
-            onToggleSelect={toggleSelectTask}
-            onEditTask={setEditingTask}
-            onTaskContextMenu={handleTaskContextMenu}
-            onPasteToSlot={(dateKey, startTime) =>
-              pasteClipboardTask(dateKey, undefined, startTime)
-            }
-            onCreateTimedEvent={(dateKey, startTime) =>
-              openNewTaskModal(dateKey, startTime, "event")
-            }
-            onMoveTaskToSlot={moveTaskToSlot}
-            onResizeEvent={resizeEvent}
-            onDragStart={handleDragStart}
-          />
+          <Suspense fallback={null}>
+            <CalendarWeekView
+              weekDates={weekDates}
+              tasks={filteredTasks}
+              showCompleted={data.settings.showCompleted}
+              isPasteMode={Boolean(clipboardTask)}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelectTask}
+              onEditTask={setEditingTask}
+              onTaskContextMenu={handleTaskContextMenu}
+              onPasteToSlot={(dateKey, startTime) =>
+                pasteClipboardTask(dateKey, undefined, startTime)
+              }
+              onCreateTimedEvent={(dateKey, startTime) =>
+                openNewTaskModal(dateKey, startTime, "event")
+              }
+              onMoveTaskToSlot={moveTaskToSlot}
+              onResizeEvent={resizeEvent}
+              onDragStart={handleDragStart}
+            />
+          </Suspense>
         ) : (
-          <MonthView
-            anchorDate={anchorDate}
-            weekStartsOn={data.settings.weekStartsOn}
-            tasks={filteredTasks}
-            showCompleted={data.settings.showCompleted}
-            onEditTask={setEditingTask}
-            onOpenFocus={setFocusDateKey}
-            onDragStart={handleDragStart}
-            onDropOnDay={handleDropOnDay}
-          />
+          <Suspense fallback={null}>
+            <MonthView
+              anchorDate={anchorDate}
+              weekStartsOn={data.settings.weekStartsOn}
+              tasks={filteredTasks}
+              showCompleted={data.settings.showCompleted}
+              onEditTask={setEditingTask}
+              onOpenFocus={setFocusDateKey}
+              onDragStart={handleDragStart}
+              onDropOnDay={handleDropOnDay}
+            />
+          </Suspense>
         )}
       </div>
 
       {/* Modals & Drawers */}
-      <DayFocusDrawer
-        dateKey={focusDateKey}
-        tasks={filteredTasks}
-        onClose={() => setFocusDateKey(null)}
-        onChangeDate={setFocusDateKey}
-        onAddTask={(title, dk, st) => addTask(title, dk, undefined, st)}
-        onToggleTask={toggleTask}
-        onEditTask={setEditingTask}
-        onScheduleTime={scheduleTime}
-      />
+      {focusDateKey && (
+        <Suspense fallback={null}>
+          <DayFocusDrawer
+            dateKey={focusDateKey}
+            tasks={filteredTasks}
+            onClose={() => setFocusDateKey(null)}
+            onChangeDate={setFocusDateKey}
+            onAddTask={(title, dk, st) => addTask(title, dk, undefined, st)}
+            onToggleTask={toggleTask}
+            onEditTask={setEditingTask}
+            onScheduleTime={scheduleTime}
+          />
+        </Suspense>
+      )}
 
-      <TaskEditorModal
-        task={editingTask}
-        lists={activeLists}
-        onClose={() => setEditingTask(null)}
-        onSave={saveTask}
-        onDelete={deleteTask}
-        onDuplicate={duplicateTask}
-        onNavigateTask={handleNavigateTaskInModal}
-      />
+      {editingTask && (
+        <Suspense fallback={null}>
+          <TaskEditorModal
+            task={editingTask}
+            lists={activeLists}
+            onClose={() => setEditingTask(null)}
+            onSave={saveTask}
+            onDelete={deleteTask}
+            onDuplicate={duplicateTask}
+            onNavigateTask={handleNavigateTaskInModal}
+          />
+        </Suspense>
+      )}
 
-      <ShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <FocusTimerOverlay
-        open={focusTimerOpen}
-        tasks={data.tasks}
-        onClose={() => setFocusTimerOpen(false)}
-        onToggleTask={toggleTask}
-      />
+      {focusTimerOpen && (
+        <Suspense fallback={null}>
+          <FocusTimerOverlay
+            open={focusTimerOpen}
+            tasks={data.tasks}
+            onClose={() => setFocusTimerOpen(false)}
+            onToggleTask={toggleTask}
+          />
+        </Suspense>
+      )}
 
-      <PrintModal
-        open={printOpen}
-        initialView={
-          mode === "tasks"
-            ? "tasks"
-            : calendarSubView === "month"
-              ? "month"
-              : "calendar"
-        }
-        anchorDate={anchorDate}
-        weekStartsOn={data.settings.weekStartsOn}
-        weekDates={weekDates}
-        lists={activeLists}
-        tasks={filteredTasks}
-        onClose={() => setPrintOpen(false)}
-      />
+      {printOpen && (
+        <Suspense fallback={null}>
+          <PrintModal
+            open={printOpen}
+            initialView={
+              mode === "tasks"
+                ? "tasks"
+                : calendarSubView === "month"
+                  ? "month"
+                  : "calendar"
+            }
+            anchorDate={anchorDate}
+            weekStartsOn={data.settings.weekStartsOn}
+            weekDates={weekDates}
+            lists={activeLists}
+            tasks={filteredTasks}
+            onClose={() => setPrintOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <StickerPicker
-        open={stickerPickerOpen}
-        placedCount={activeStickers.length}
-        pinned={Boolean(data.settings.stickersPinned)}
-        onClose={() => setStickerPickerOpen(false)}
-        onPick={addSticker}
-        onScatterRandom={scatterRandomStickers}
-        onTogglePin={() => {
-          const next = !data.settings.stickersPinned;
-          updateSettings({ stickersPinned: next });
-          showToast(next ? "Stickers pinned in place" : "Stickers unpinned");
-        }}
-        onClearAll={clearStickers}
-      />
+      {stickerPickerOpen && (
+        <Suspense fallback={null}>
+          <StickerPicker
+            open={stickerPickerOpen}
+            placedCount={activeStickers.length}
+            pinned={Boolean(data.settings.stickersPinned)}
+            onClose={() => setStickerPickerOpen(false)}
+            onPick={addSticker}
+            onScatterRandom={scatterRandomStickers}
+            onTogglePin={() => {
+              const next = !data.settings.stickersPinned;
+              updateSettings({ stickersPinned: next });
+              showToast(next ? "Stickers pinned in place" : "Stickers unpinned");
+            }}
+            onClearAll={clearStickers}
+          />
+        </Suspense>
+      )}
 
       {/* Mobile / Tablet Menu Drawer (< lg) */}
       {mobileMenuOpen && (
@@ -2155,35 +2190,43 @@ export function QweekApp() {
         </div>
       )}
 
-      <MonthYearPickerModal
-        open={datePickerOpen}
-        anchorDate={anchorDate}
-        onClose={() => setDatePickerOpen(false)}
-        onSelect={(year, monthIndex) => {
-          setAnchorDate(new Date(year, monthIndex, 1));
-        }}
-        onJumpToday={() => setAnchorDate(new Date())}
-      />
+      {datePickerOpen && (
+        <Suspense fallback={null}>
+          <MonthYearPickerModal
+            open={datePickerOpen}
+            anchorDate={anchorDate}
+            onClose={() => setDatePickerOpen(false)}
+            onSelect={(year, monthIndex) => {
+              setAnchorDate(new Date(year, monthIndex, 1));
+            }}
+            onJumpToday={() => setAnchorDate(new Date())}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        open={settingsOpen}
-        settings={data.settings}
-        profile={activeProfile}
-        tasks={data.tasks}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={updateSettings}
-        onUpdateProfile={updateProfile}
-        onExportJson={handleExportJson}
-        onImportJson={handleImportJson}
-        onExportIcs={handleExportIcs}
-        onImportIcs={handleImportIcs}
-        onOpenPrint={() => setPrintOpen(true)}
-        onSyncGoogle={() => handleSyncGoogle(false)}
-        onConnectGoogle={handleConnectGoogle}
-        onDisconnectGoogle={handleDisconnectGoogle}
-        onSignOut={handleSignOut}
-        onResetData={handleResetData}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            settings={data.settings}
+            profile={activeProfile}
+            tasks={data.tasks}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={updateSettings}
+            onUpdateProfile={updateProfile}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+            onExportIcs={handleExportIcs}
+            onImportIcs={handleImportIcs}
+            onOpenPrint={() => setPrintOpen(true)}
+            onSyncGoogle={() => handleSyncGoogle(false)}
+            onConnectGoogle={handleConnectGoogle}
+            onDisconnectGoogle={handleDisconnectGoogle}
+            onSignOut={handleSignOut}
+            onResetData={handleResetData}
+          />
+        </Suspense>
+      )}
 
       {/* Subtle Cloud Auto-Save Status Pill */}
       {syncStatus !== "idle" && selectedIds.size === 0 && (
